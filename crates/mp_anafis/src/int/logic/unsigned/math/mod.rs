@@ -1,0 +1,37 @@
+//! Integer arithmetic, dispatch policy, modular residues, roots, and number theory.
+
+use super::{INLINE_LIMBS, InternalMpUint, UintRepr};
+
+mod add;
+mod dispatch;
+mod div;
+mod gcd;
+mod modular;
+mod mul;
+mod pow;
+mod primes;
+mod roots;
+mod theory;
+mod thresholds;
+mod wrapping;
+
+pub use dispatch::MpDispatch;
+pub use primes::{ODD_COMPOSITE, Primality};
+pub use roots::Roots;
+pub use thresholds::{
+    BURNIKEL_ZIEGLER_THRESHOLD, EXTENDED_HGCD_CROSSOVER_THRESHOLD, HGCD_CROSSOVER_THRESHOLD,
+    KARATSUBA_THRESHOLD, LOPSIDED_TRANSFORM_BLOCK_RATIO, LOW_PRODUCT_FULL_THRESHOLD,
+    LOW_PRODUCT_RECURSIVE_THRESHOLD, MONTGOMERY_POW_MOD_THRESHOLD, NEWTON_RAPHSON_THRESHOLD,
+    RADIX_FORMAT_DECIMAL_RECURSIVE_THRESHOLD, RADIX_PARSE_DECIMAL_RECURSIVE_THRESHOLD,
+    SQR_KARATSUBA_THRESHOLD, SQR_TOOM_COOK_4_THRESHOLD, SQR_TOOM_COOK_6_THRESHOLD,
+    SQR_TOOM_COOK_85_THRESHOLD, SQR_TOOM_COOK_THRESHOLD, TOOM_COOK_4_THRESHOLD,
+    TOOM_COOK_6_THRESHOLD, TOOM_COOK_85_THRESHOLD, TOOM_COOK_THRESHOLD,
+};
+#[cfg(not(target_pointer_width = "16"))]
+pub use thresholds::{
+    MUL_MOD_BNM1_THRESHOLD, NTT_THRESHOLD, SQR_NTT_THRESHOLD, SQR_SSA_THRESHOLD, SSA_THRESHOLD,
+    TRANSFORM_MAX_OPERAND_RATIO, TRANSFORM_MIN_SMALLER_LIMBS,
+};
+
+#[cfg(test)]
+mod tests;

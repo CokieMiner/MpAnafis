@@ -1,0 +1,31 @@
+[package]
+name = "mp_anafis_kernels"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Pure slice-based multi-precision arithmetic kernels and algorithm tiers for MpAnafis"
+license.workspace = true
+repository = "https://github.com/CokieMiner/MpAnafis"
+rust-version.workspace = true
+keywords = ["bigint", "arbitrary-precision", "multiprecision", "numerics", "no-std"]
+categories = ["mathematics", "science", "no-std"]
+
+include = [
+    "/src/**",
+    "/Cargo.toml",
+]
+
+[features]
+default = []
+std = []
+rayon = ["std", "core_anafis/rayon"]
+
+[dependencies]
+core_anafis = { path = "../../../CoreAnaFis", version = "0.1.0" }
+
+[dev-dependencies]
+proptest = "1.12.0"
+rayon = { version = "1.12.0", default-features = false }
+
+[lints]
+workspace = true

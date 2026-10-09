@@ -1,0 +1,46 @@
+[package]
+name = "mp_anafis"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "High-performance arbitrary-precision arithmetic in pure Rust"
+license.workspace = true
+repository = "https://github.com/CokieMiner/MpAnafis"
+rust-version.workspace = true
+readme = "../../README.md"
+keywords = ["bigint", "arbitrary-precision", "multiprecision", "numerics", "no-std"]
+categories = ["mathematics", "science", "no-std"]
+
+include = [
+    "/src/**",
+    "/build.rs",
+    "/build_support/**/*.rs",
+    "/examples/**",
+    "/Cargo.toml",
+]
+
+[features]
+default = []
+std = ["mp_anafis_kernels/std", "ntt_anafis/std"]
+num-traits = ["dep:num-traits"]
+rayon = ["std", "core_anafis/rayon", "mp_anafis_kernels/rayon", "ntt_anafis/rayon"]
+
+[dependencies]
+core_anafis = { path = "../../../CoreAnaFis", version = "0.1.0" }
+mp_anafis_kernels = { path = "../mp_anafis_kernels", version = "0.1.0" }
+num-traits = { version = "0.2.19", optional = true, default-features = false }
+
+# 16-bit targets have no NTT multiplication tier.
+[target.'cfg(not(target_pointer_width = "16"))'.dependencies]
+ntt_anafis = { path = "../../../NTTAnaFis", version = "0.1.0", default-features = false }
+
+[dev-dependencies]
+proptest = "1.12.0"
+rayon = { version = "1.12.0", default-features = false }
+
+[[test]]
+name = "global_precision"
+path = "src/int/tests/global_precision.rs"
+
+[lints]
+workspace = true

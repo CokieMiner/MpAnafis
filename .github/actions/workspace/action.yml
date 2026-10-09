@@ -1,0 +1,46 @@
+name: AnaFis workspace
+description: >-
+  Checks CoreAnaFis and NTTAnaFis out beside this repository and writes the
+  workspace manifest, lockfile, and cross configuration shared by the three
+  repositories. The repository must already be checked out under MpAnaFis.
+
+inputs:
+  core-repository:
+    description: GitHub repository of CoreAnaFis.
+    default: CokieMiner/CoreAnaFis
+  core-ref:
+    description: Branch, tag, or commit of CoreAnaFis.
+    default: main
+  ntt-repository:
+    description: GitHub repository of NTTAnaFis.
+    default: CokieMiner/NTTAnaFis
+  ntt-ref:
+    description: Branch, tag, or commit of NTTAnaFis.
+    default: main
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v5
+      with:
+        repository: ${{ inputs.core-repository }}
+        ref: ${{ inputs.core-ref }}
+        path: CoreAnaFis
+        persist-credentials: false
+
+    - uses: actions/checkout@v5
+      with:
+        repository: ${{ inputs.ntt-repository }}
+        ref: ${{ inputs.ntt-ref }}
+        path: NTTAnaFis
+        persist-credentials: false
+
+    # Each repository owns its manifests, but CoreAnaFis and NTTAnaFis inherit
+    # package metadata and lints from the workspace root that contains them.
+    - name: Write the sibling workspace manifest and lockfile
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        cp MpAnaFis/.github/workspace/Cargo.toml Cargo.toml
+        cp MpAnaFis/.github/workspace/Cargo.lock Cargo.lock
+        cp MpAnaFis/Cross.toml Cross.toml

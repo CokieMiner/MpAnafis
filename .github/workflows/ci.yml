@@ -1,0 +1,412 @@
+name: Rust CI
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    working-directory: MpAnaFis
+
+jobs:
+  quality:
+    name: Format, Audit & Nightly Clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: MpAnaFis
+          persist-credentials: false
+      - uses: ./MpAnaFis/.github/actions/workspace
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: MpAnaFis -> target
+      - name: Check Formatting
+        run: |
+          cargo fmt --all --check
+          cargo fmt --manifest-path fuzz/Cargo.toml --check
+      - name: Source & Import Audit
+        run: python3 -B tools/audit.py
+      - name: Native Clippy
+        run: |
+          cargo clippy --locked -p mp_anafis_kernels -p mp_anafis --all-targets --no-default-features -- -D warnings
+          cargo clippy --locked -p mp_anafis_kernels -p mp_anafis -p mp_tune --all-targets --all-features -- -D warnings
+
+  tools:
+    name: Workflows, Shell & Tooling
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: MpAnaFis
+          persist-credentials: false
+      - uses: ./MpAnaFis/.github/actions/workspace
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Actionlint 1.7.12, ShellCheck & LLVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm shellcheck
+          curl --fail --location --output "$RUNNER_TEMP/actionlint.tar.gz" \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/actionlint"
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP/actionlint" actionlint
+          echo "$RUNNER_TEMP/actionlint" >> "$GITHUB_PATH"
+      - name: Validate Workflows, Scripts & Tools
+        run: |
+          actionlint
+          shellcheck tools/check_all_archs.sh
+          python3 -B tools/bench.py check --source-only
+          python3 -B tools/asm_analyzer.py check
+          python3 -B tools/asm_analyzer.py sweep --family x86_64 --hazards-only
+
+  msrv:
+    name: Minimum Rust 1.96.0
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: MpAnaFis
+          persist-credentials: false
+      - uses: ./MpAnaFis/.github/actions/workspace
+      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: MpAnaFis -> target
+      - name: Check Library Feature Sets
+        run: |
+          cargo check --locked -p mp_anafis_kernels -p mp_anafis --lib --no-default-features
+          cargo check --locked -p mp_anafis --lib --no-default-features --features num-traits
+          cargo check --locked -p mp_anafis_kernels -p mp_anafis -p mp_tune --lib --all-features
+
+  host_check:
+    name: Library (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: MpAnaFis
+          persist-credentials: false
+      - uses: ./MpAnaFis/.github/actions/workspace
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: MpAnaFis -> target
+      - name: Check Library Feature Sets
+        run: |
+          cargo check --locked -p mp_anafis_kernels -p mp_anafis --lib --no-default-features
+          cargo check --locked -p mp_anafis_kernels -p mp_anafis -p mp_tune --lib --all-features
+
+  fuzz_smoke:
+    name: Fuzz Smoke
+    uses: ./.github/workflows/fuzz.yml
+    with:
+      seconds: 60
+      save-corpus: false
+
+  test:
+    name: Test (Native x86_64)
+    needs: quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: MpAnaFis
+          persist-credentials: false
+      - uses: ./MpAnaFis/.github/actions/workspace
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            MpAnaFis -> target
+            MpAnaFis/fuzz -> target
+      - name: Install FLINT 3.6.0
+        id: flint_cpu
+        run: |
+          sudo apt-get update && sudo apt-get install -y libgmp-dev libmpfr-dev
+          key="$(gcc -march=native -Q --help=target | sha256sum | cut -d ' ' -f1)"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Cache FLINT 3.6.0
+        id: flint
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/flint
+          key: flint-3.6.0-ubuntu-24.04-x86_64-usr-${{ steps.flint_cpu.outputs.key }}
+      - name: Build FLINT 3.6.0
+        if: steps.flint.outputs.cache-hit != 'true'
+        run: |
+          curl --fail --location --output "$RUNNER_TEMP/flint.tar.xz" \
+            https://github.com/flintlib/flint/releases/download/v3.6.0/flint-3.6.0.tar.xz
+          echo "134d39731a6dd926254625d646d85bf5990c68a3f2326cd54d2a6983e3e11dd8  $RUNNER_TEMP/flint.tar.xz" | sha256sum --check --strict
+          tar -xf "$RUNNER_TEMP/flint.tar.xz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/flint-3.6.0"
+          ./configure --prefix=/usr --libdir=/usr/lib/x86_64-linux-gnu --disable-static --enable-shared
+          make -j2
+          make install DESTDIR="$RUNNER_TEMP/flint"
+      - name: Run Workspace, Fuzz & Benchmark Checks
+        run: |
+          sudo cp -a "$RUNNER_TEMP/flint/usr/." /usr/
+          sudo ldconfig
+          cargo test --locked -p mp_anafis_kernels -p mp_anafis -p mp_tune -p mp_anafis_bench --doc --all-features
+          cargo test --locked -p mp_anafis_kernels -p mp_anafis -p mp_tune -p mp_anafis_bench --lib --tests --bins --examples --all-features
+          cargo test --locked -p mp_anafis_kernels -p mp_anafis --lib --tests --no-default-features
+          cargo test --locked -p mp_anafis --lib --no-default-features --features num-traits
+          cargo clippy --locked -p mp_anafis_bench --all-targets --features rayon,flint -- -D warnings
+          cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --all-features -- -D warnings
+          cargo test --locked --manifest-path fuzz/Cargo.toml --lib
+          cargo test --locked --manifest-path fuzz/Cargo.toml --lib --all-features
+          python3 tools/bench.py check --features rayon,flint --require-comparison
+          cargo bench --locked -p mp_anafis_bench --bench kernels --features rayon,flint --no-run
+
+  # Overrides require std and debug assertions. Unavailable host CPU tiers are skipped explicitly.
+  test_x86_backends:
+    name: Kernel Backend (${{ matrix.backend }})
+    needs: quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: ifma
+            flags: "adx bmi2 avx512f avx512ifma"
+          - backend: adx
+            flags: "adx"
+          - backend: bmi2
+            flags: "bmi2"
+          - backend: avx2
+            flags: "avx2"
+          - backend: avx512
+            flags: "avx2 avx512f"
+          - backend: vanilla
+            flags: ""
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: MpAnaFis
+          persist-credentials: false
+      - uses: ./MpAnaFis/.github/actions/workspace
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: MpAnaFis -> target
+          key: backend-${{ matrix.backend }}
+      - name: Run Tests If Host Supports Backend
+        env:
+          MP_ANAFIS_TEST_BACKEND: ${{ matrix.backend }}
+          REQUIRED_FLAGS: ${{ matrix.flags }}
+        run: |
+          read -ra flags <<<"$REQUIRED_FLAGS"
+          for flag in "${flags[@]}"; do
+            if ! grep -qw "$flag" /proc/cpuinfo; then
+              echo "Skipping $MP_ANAFIS_TEST_BACKEND: host lacks CPU flag '$flag'."
+              echo "Skipped $MP_ANAFIS_TEST_BACKEND (missing $flag)." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done
+          cargo test --locked -p mp_anafis_kernels --lib --tests --features std
+          cargo test --locked -p mp_anafis --lib --tests --features std,num-traits
+
+  check_archs:
+    name: Cross-Architecture Assembly Check
+    needs: quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: MpAnaFis
+          persist-credentials: false
+      - uses: ./MpAnaFis/.github/actions/workspace
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: clippy, rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: MpAnaFis -> target
+          key: check-archs
+      - name: Verify All ASM Kernels Compile
+        run: ./tools/check_all_archs.sh
+
+  test_cross:
+    name: Test (${{ matrix.name }})
+    needs: quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: aarch64, target: aarch64-unknown-linux-gnu, runner: cross, toolchain: stable, rustflags: "", qemu_cpu: "" }
+          - { name: armv7, target: armv7-unknown-linux-gnueabihf, runner: cross, toolchain: stable, rustflags: "", qemu_cpu: "" }
+          - { name: powerpc64le, target: powerpc64le-unknown-linux-gnu, runner: cross, toolchain: stable, rustflags: "", qemu_cpu: "" }
+          - { name: powerpc64le-pwr9, target: powerpc64le-unknown-linux-gnu, runner: cross, toolchain: stable, rustflags: '["-C", "target-cpu=pwr9"]', qemu_cpu: power9 }
+          - { name: powerpc64-be, target: powerpc64-unknown-linux-gnu, runner: cross, toolchain: stable, rustflags: "", qemu_cpu: "" }
+          - { name: powerpc32, target: powerpc-unknown-linux-gnu, runner: cross, toolchain: stable, rustflags: "", qemu_cpu: "" }
+          - { name: s390x, target: s390x-unknown-linux-gnu, runner: cross, toolchain: stable, rustflags: "", qemu_cpu: "" }
+          - { name: riscv64, target: riscv64gc-unknown-linux-gnu, runner: cross, toolchain: stable, rustflags: "", qemu_cpu: "" }
+          - { name: i686, target: i686-unknown-linux-gnu, runner: cross, toolchain: stable, rustflags: "", qemu_cpu: "" }
+          - { name: loongarch64, target: loongarch64-unknown-linux-gnu, runner: qemu, toolchain: stable, rustflags: "", qemu_cpu: "" }
+          - { name: riscv32, target: riscv32gc-unknown-linux-gnu, runner: qemu, toolchain: nightly, rustflags: "", qemu_cpu: "" }
+          - { name: mips64, target: mips64-unknown-linux-gnuabi64, runner: qemu, toolchain: nightly, rustflags: "", qemu_cpu: "" }
+          - { name: mips32, target: mips-unknown-linux-gnu, runner: qemu, toolchain: nightly, rustflags: "", qemu_cpu: "" }
+    env:
+      TARGET: ${{ matrix.target }}
+      QEMU_CPU_OVERRIDE: ${{ matrix.qemu_cpu }}
+      EXTRA_RUSTFLAGS: ${{ matrix.rustflags }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: MpAnaFis
+          persist-credentials: false
+      - uses: ./MpAnaFis/.github/actions/workspace
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.toolchain == 'stable'
+        with:
+          targets: ${{ matrix.target }}
+      - uses: dtolnay/rust-toolchain@nightly
+        if: matrix.toolchain == 'nightly'
+        with:
+          components: rust-src
+      - uses: taiki-e/install-action@cross
+        if: matrix.runner == 'cross'
+      - name: Install QEMU & Cross Compiler
+        if: matrix.runner == 'qemu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          case "$TARGET" in
+            riscv32gc-unknown-linux-gnu)
+              curl --fail --location --output "$RUNNER_TEMP/riscv32.tar.bz2" \
+                https://toolchains.bootlin.com/downloads/releases/toolchains/riscv32-ilp32d/tarballs/riscv32-ilp32d--glibc--bleeding-edge-2024.02-1.tar.bz2
+              echo "ae046c9e6616f6b33d82c0d581efb41c4c6428fa1c1345417c82533cc27fb86e  $RUNNER_TEMP/riscv32.tar.bz2" | sha256sum --check --strict
+              tar -xf "$RUNNER_TEMP/riscv32.tar.bz2" -C "$RUNNER_TEMP" ;;
+            mips-unknown-linux-gnu) sudo apt-get install -y gcc-mips-linux-gnu ;;
+            mips64-unknown-linux-gnuabi64) sudo apt-get install -y gcc-mips64-linux-gnuabi64 ;;
+            loongarch64-unknown-linux-gnu)
+              curl --fail --location --output "$RUNNER_TEMP/loongarch64.tar.xz" \
+                https://github.com/loongson/build-tools/releases/download/2025.08.08/x86_64-cross-tools-loongarch64-binutils_2.45-gcc_15.1.0-glibc_2.42.tar.xz
+              echo "b8572e2083143ff1807658f02e11eba53e5ed81d6194854d369b43fceea72de7  $RUNNER_TEMP/loongarch64.tar.xz" | sha256sum --check --strict
+              tar -xf "$RUNNER_TEMP/loongarch64.tar.xz" -C "$RUNNER_TEMP" ;;
+            *) echo "Unsupported QEMU target: $TARGET" >&2; exit 1 ;;
+          esac
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: MpAnaFis -> target
+          key: cross-${{ matrix.name }}
+      - name: Run Cross Tests
+        if: matrix.runner == 'cross'
+        run: |
+          if [[ -n "$QEMU_CPU_OVERRIDE" ]]; then
+            export QEMU_CPU="$QEMU_CPU_OVERRIDE"
+          fi
+          extra=()
+          if [[ -n "$EXTRA_RUSTFLAGS" ]]; then
+            extra=(--config "target.${TARGET}.rustflags=${EXTRA_RUSTFLAGS}")
+          fi
+          cross test --locked -p mp_anafis_kernels -p mp_anafis --lib --tests --no-default-features --target "$TARGET" "${extra[@]}"
+          cross test --locked -p mp_anafis_kernels --lib --tests --features std --target "$TARGET" "${extra[@]}"
+          cross test --locked -p mp_anafis --lib --tests --features std,num-traits --target "$TARGET" "${extra[@]}"
+      - name: Run QEMU Tests
+        if: matrix.runner == 'qemu'
+        run: |
+          case "$TARGET" in
+            riscv32gc-unknown-linux-gnu)
+              cargo_args=(
+                +nightly -Zbuild-std
+                --config "target.riscv32gc-unknown-linux-gnu.linker='$RUNNER_TEMP/riscv32-ilp32d--glibc--bleeding-edge-2024.02-1/bin/riscv32-buildroot-linux-gnu-gcc'"
+                --config "target.riscv32gc-unknown-linux-gnu.runner=['qemu-riscv32', '-L', '$RUNNER_TEMP/riscv32-ilp32d--glibc--bleeding-edge-2024.02-1/riscv32-buildroot-linux-gnu/sysroot']"
+              ) ;;
+            mips-unknown-linux-gnu)
+              cargo_args=(
+                +nightly -Zbuild-std
+                --config 'target.mips-unknown-linux-gnu.linker="mips-linux-gnu-gcc"'
+                --config 'target.mips-unknown-linux-gnu.runner=["qemu-mips", "-L", "/usr/mips-linux-gnu"]'
+              ) ;;
+            mips64-unknown-linux-gnuabi64)
+              cargo_args=(
+                +nightly -Zbuild-std
+                --config 'target.mips64-unknown-linux-gnuabi64.linker="mips64-linux-gnuabi64-gcc"'
+                --config 'target.mips64-unknown-linux-gnuabi64.runner=["qemu-mips64", "-L", "/usr/mips64-linux-gnuabi64"]'
+              ) ;;
+            loongarch64-unknown-linux-gnu)
+              cargo_args=(
+                --config "target.loongarch64-unknown-linux-gnu.linker='$RUNNER_TEMP/cross-tools/bin/loongarch64-unknown-linux-gnu-gcc'"
+                --config "target.loongarch64-unknown-linux-gnu.runner=['qemu-loongarch64', '-L', '$RUNNER_TEMP/cross-tools/target']"
+                --config 'target.loongarch64-unknown-linux-gnu.rustflags=["-C", "link-arg=-fuse-ld=bfd"]'
+              ) ;;
+            *) echo "Unsupported QEMU target: $TARGET" >&2; exit 1 ;;
+          esac
+          cargo "${cargo_args[@]}" test --locked -p mp_anafis_kernels -p mp_anafis --lib --tests --no-default-features --target "$TARGET"
+          cargo "${cargo_args[@]}" test --locked -p mp_anafis_kernels --lib --tests --features std --target "$TARGET"
+          cargo "${cargo_args[@]}" test --locked -p mp_anafis --lib --tests --features std,num-traits --target "$TARGET"
+
+  miri:
+    name: Miri (${{ matrix.mode }}, ${{ matrix.part.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [no_std, std]
+        part:
+          - { name: kernels-arch-scratch, pkg: mp_anafis_kernels, filters: "arch:: scratch:: add::" }
+          - { name: kernels-mul, pkg: mp_anafis_kernels, filters: "mul::" }
+          - { name: kernels-other, pkg: mp_anafis_kernels, filters: "--skip arch:: --skip scratch:: --skip add:: --skip mul::" }
+          - { name: api-int-logic, pkg: mp_anafis, filters: "int::logic::" }
+          - { name: api-int-other, pkg: mp_anafis, filters: "--skip int::logic::" }
+    env:
+      PROPTEST_CASES: 8
+      MIRI_MODE: ${{ matrix.mode }}
+      MIRI_PKG: ${{ matrix.part.pkg }}
+      MIRI_FILTERS: ${{ matrix.part.filters }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: MpAnaFis
+          persist-credentials: false
+      - uses: ./MpAnaFis/.github/actions/workspace
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      - run: cargo miri setup
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: MpAnaFis -> target
+          key: miri-${{ matrix.mode }}-${{ matrix.part.name }}
+      - name: Run Miri Tests
+        run: |
+          if [[ "$MIRI_MODE" == "no_std" ]]; then
+            feat=(--no-default-features)
+          elif [[ "$MIRI_PKG" == "mp_anafis" ]]; then
+            feat=(--features std --features num-traits)
+          else
+            feat=(--features std)
+          fi
+          read -ra filters <<<"$MIRI_FILTERS"
+          cargo miri test --locked -p "$MIRI_PKG" --lib --tests "${feat[@]}" -- "${filters[@]}"

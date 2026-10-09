@@ -1,0 +1,13 @@
+/.working/
+/target/
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/coverage/
+/docs/local/
+/docs/research/
+crates/mp_anafis/src/int/tuned_thresholds.rs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/

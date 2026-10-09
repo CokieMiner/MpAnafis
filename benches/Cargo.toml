@@ -1,0 +1,51 @@
+[package]
+name = "mp_anafis_bench"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+rayon = ["dep:rayon", "mp_anafis/rayon", "mp_tune/rayon"]
+# Links system FLINT on Linux x86-64 for reference comparisons in benchmarks.
+flint = []
+
+[dependencies]
+mp_anafis = { path = "../crates/mp_anafis", version = "0.1.0", features = ["std"] }
+rayon = { version = "1.12.0", optional = true, default-features = false }
+
+[target.'cfg(all(target_arch = "x86_64", target_pointer_width = "64"))'.dependencies]
+rug = { version = "1.30", default-features = false, features = ["integer", "std"] }
+
+[dev-dependencies]
+core_anafis = { path = "../../CoreAnaFis", version = "0.1.0" }
+mp_tune = { path = "../tune", version = "0.1.0" }
+divan = "0.1.21"
+proptest = "1.12.0"
+
+[target.'cfg(all(target_arch = "x86_64", target_pointer_width = "64"))'.dev-dependencies]
+gmp-mpfr-sys = { version = "1.7.1", default-features = false, features = ["force-cross"] }
+
+[lib]
+name = "mp_anafis_bench"
+path = "lib.rs"
+
+[[bench]]
+name = "public_api"
+path = "public_api/main.rs"
+harness = false
+
+[[bench]]
+name = "kernels"
+path = "kernels/main.rs"
+harness = false
+
+[[test]]
+name = "benchmark_references"
+path = "public_api/tests/references.rs"
+
+[lints]
+workspace = true

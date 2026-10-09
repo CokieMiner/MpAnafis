@@ -1,0 +1,40 @@
+[package]
+name = "mp_tune"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+num-traits = ["mp_anafis/num-traits"]
+rayon = [
+    "core_anafis/rayon",
+    "mp_anafis_kernels/rayon",
+    "ntt_anafis/rayon",
+    "mp_anafis/rayon",
+    "dep:rayon",
+]
+
+[dependencies]
+core_anafis = { path = "../../CoreAnaFis", version = "0.1.0" }
+mp_anafis_kernels = { path = "../crates/mp_anafis_kernels", version = "0.1.0", features = ["std"] }
+ntt_anafis = { path = "../../NTTAnaFis", version = "0.1.0", default-features = false, features = ["std"] }
+mp_anafis = { path = "../crates/mp_anafis", version = "0.1.0", features = ["std"] }
+rayon = { version = "1.12.0", optional = true, default-features = false }
+
+[dev-dependencies]
+proptest = "1.12.0"
+
+[lib]
+name = "mp_tune"
+path = "lib.rs"
+
+[[bin]]
+name = "mp-tune"
+path = "main.rs"
+
+[lints]
+workspace = true
