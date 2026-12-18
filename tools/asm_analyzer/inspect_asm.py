@@ -46,6 +46,20 @@ _FRAME_RES = {
 _X86_RSP_SPILL_RE = re.compile(r"(?:^|[,\s])(?:-?(?:0x[0-9a-fA-F]+|\d+))?\(%[re]?sp\)")
 _X86_RBP_SPILL_RE = re.compile(r"(?:^|[,\s])(?:-?(?:0x[0-9a-fA-F]+|\d+))?\(%[re]?bp\)")
 _FRAME_PTR_RE = re.compile(r"^mov[ql]?\s+%[re]?sp,\s*%[re]?bp\b")
+# LLVM's probed frames reserve the frame in a register and then subtract the
+# probe pages from `%rsp` in a loop: `movq %rsp, %r11; subq $N, %r11; ... ;
+# subq $M, %rsp`. The page loop hides the reservation from `_FRAME_RES`, which
+# then reports the page size instead of the frame; `_probe_frame` recovers it as
+# `N + M`, so the loop's page step is never taken for the frame.
+_PROBE_SAVE_RE = re.compile(r"^mov[ql]?\s+%[re]?sp,\s*(%[re]?(?:ax|cx|dx|si|di|8|9|1[0-5]))\b")
+_PROBE_RESERVE_RE = re.compile(r"^sub[ql]?\s+\$(0x[0-9a-fA-F]+|\d+),\s*(%[a-z0-9]+)\b")
+_PROBE_TEST_RE = re.compile(r"^cmp[ql]?\s+(%[a-z0-9]+),\s*%[re]?sp\b")
+# Below the loop threshold LLVM unrolls the probe instead: consecutive
+# `subq $4096, %rsp` steps, each touching the page it just claimed, and one
+# final `subq $M, %rsp` (or `push`) for the remainder.
+_PROBE_STEP_RE = re.compile(r"^sub[ql]?\s+\$(?:0x1000|4096),\s*%[re]?sp\b")
+_PROBE_TOUCH_RE = re.compile(r"^(?:mov[ql]?\s+\$0,\s*\(%[re]?sp\)|or[ql]?\s+\$0,\s*\(%[re]?sp\)|push[ql]?\b)")
+_PROBE_RSP_RE = re.compile(r"^sub[ql]?\s+\$(0x[0-9a-fA-F]+|\d+),\s*%[re]?sp\b")
 _ARCH_SPILL_RES = {
     "aarch64": re.compile(r"\[sp(?:\s*,\s*#-?(?:0x[0-9a-fA-F]+|\d+))?\]"),
     "arm32": re.compile(r"\[sp(?:\s*,\s*#-?(?:0x[0-9a-fA-F]+|\d+))?\]"),
@@ -205,6 +219,58 @@ def _is_stack_access(line: str, family: str, has_frame_ptr: bool) -> bool:
     return bool(pat and pat.search(line))
 
 
+def _probe_frame(insns: list[str]) -> int:
+    """Bytes reserved by LLVM's inline stack probe, or 0 when there is none.
+
+    The page loop subtracts one page at a time from `%rsp` until it reaches the
+    frame held in the scratch register, so the frame is that register's value
+    plus the remainder that follows the loop; the loop step is one page and
+    must not be added.
+    """
+    for idx, line in enumerate(insns):
+        if (save := _PROBE_SAVE_RE.match(line)) is None:
+            continue
+        register = save.group(1)
+        reserve = next(
+            (int(m.group(1), 0) for ln in insns[idx + 1:]
+             if (m := _PROBE_RESERVE_RE.match(ln)) and m.group(2) == register),
+            None,
+        )
+        if reserve is None:
+            return 0
+        entered_loop = False
+        for ln in insns[idx + 1:]:
+            if (m := _PROBE_TEST_RE.match(ln)) and m.group(1) == register:
+                entered_loop = True
+            elif entered_loop and (m := _PROBE_RESERVE_RE.match(ln)) and m.group(2) in ("%rsp", "%esp"):
+                return reserve + int(m.group(1), 0)
+        return reserve
+    return 0
+
+
+def _unrolled_probe_frame(insns: list[str]) -> int:
+    """Bytes reserved by LLVM's unrolled probe block, or 0 when there is none.
+
+    Each page is claimed with `subq $4096, %rsp` and touched with
+    `movq $0, (%rsp)`; the remainder follows as one smaller `subq` or a `push`.
+    """
+    for idx in range(len(insns) - 1):
+        pages = 0
+        pos = idx
+        while pos + 1 < len(insns) and _PROBE_STEP_RE.match(insns[pos]) and _PROBE_TOUCH_RE.match(insns[pos + 1]):
+            pages += 1
+            pos += 2
+        if not pages:
+            continue
+        total = pages * 4096
+        if pos < len(insns) and (m := _PROBE_RSP_RE.match(insns[pos])) and int(m.group(1), 0) < 4096:
+            total += int(m.group(1), 0)
+        elif pos < len(insns) and insns[pos].split(None, 1)[0].lower().startswith("push"):
+            total += 8
+        return total
+    return 0
+
+
 def _scan_region(insns: list[str], family: str) -> tuple[int, int, int, list[str], list[str], list[str]]:
     frame_bytes = callee_saves = total_spills = gathers = microcoded_loops = legacy_sse = vex_avx = 0
     has_vzeroupper = False
@@ -212,6 +278,7 @@ def _scan_region(insns: list[str], family: str) -> tuple[int, int, int, list[str
     panic_calls: list[str] = []
     frame_re = _FRAME_RES.get(family)
     has_frame_ptr = family in ("x86_64", "x86_32") and any(_FRAME_PTR_RE.match(ln) for ln in insns)
+    probe_frame = max(_probe_frame(insns), _unrolled_probe_frame(insns))
 
     for ln in insns:
         mnemonic = ln.split(None, 1)[0].lower()
@@ -239,6 +306,7 @@ def _scan_region(insns: list[str], family: str) -> tuple[int, int, int, list[str
                 vex_avx += 1
 
     hazards: list[str] = []
+    frame_bytes = max(frame_bytes, probe_frame)
     if frame_bytes >= 4096:
         hazards.append(f"STACK_PROBE: frame {frame_bytes} B >= 4096 B page (triggers stack probe)")
     if gathers:
